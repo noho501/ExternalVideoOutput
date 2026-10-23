@@ -13,6 +13,10 @@ final class CameraViewController: UIViewController {
 
     // MARK: - Preview
 
+    // Any keeps this sample compilable with SDKs before iOS 27.
+    private var externalAccessoryRegistration: Any?
+    private var fpsTimer: Timer?
+
     private var previewLayer: AVCaptureVideoPreviewLayer?
 
     // MARK: - UI
@@ -44,13 +48,37 @@ final class CameraViewController: UIViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         ExternalVideoOutput.shared.start()
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            if let registration = externalAccessoryRegistration as? UISceneAccessoryRegistration {
+                registration.isEnabled = true
+            } else {
+                let configuration = UISceneConfiguration()
+                configuration.delegateClass = ExternalVideoOutputSceneDelegate.self
+                let accessory = UISceneAccessory.externalNonInteractive(sceneConfiguration: configuration)
+                externalAccessoryRegistration = registerSceneAccessory(accessory)
+            }
+        }
+        #endif
+        sessionQueue.async { [weak self] in
+            guard let self, !self.captureSession.inputs.isEmpty else { return }
+            self.captureSession.startRunning()
+        }
         startFPSTimer()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         ExternalVideoOutput.shared.stop()
-        captureSession.stopRunning()
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *),
+           let registration = externalAccessoryRegistration as? UISceneAccessoryRegistration {
+            registration.isEnabled = false
+        }
+        #endif
+        fpsTimer?.invalidate()
+        fpsTimer = nil
+        sessionQueue.async { [weak self] in self?.captureSession.stopRunning() }
     }
 
     // MARK: - Layout
@@ -120,7 +148,8 @@ final class CameraViewController: UIViewController {
     // MARK: - FPS timer
 
     private func startFPSTimer() {
-        Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        fpsTimer?.invalidate()
+        fpsTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.updateStatus()
         }
     }

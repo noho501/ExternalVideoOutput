@@ -1,82 +1,125 @@
 import CoreImage
 import UIKit
 
-/// Outputs CIImage frames to an external display connected via USB-C → HDMI.
-///
-/// Usage:
-/// ```swift
-/// ExternalVideoOutput.shared.start()
-/// ExternalVideoOutput.shared.render(ciImage)
-/// ExternalVideoOutput.shared.stop()
-/// ```
-public final class ExternalVideoOutput {
-
-    // MARK: - Singleton
-
+/// Scene-based, image-only external video output.
+public final class ExternalVideoOutput: @unchecked Sendable {
     public static let shared = ExternalVideoOutput()
 
-    // MARK: - Public properties
+    // All cross-thread state is protected by this lock. No UIKit or GPU work
+    // runs while holding it; only the newest pending frame is retained.
+    private let lock = NSLock()
+    private var requested = false
+    private var generation = 0
+    private var pendingImage: CIImage?
+    private var mode: ExternalVideoContentMode = .aspectFit
+    private var connected = false
 
-    /// Whether an external display is currently connected.
-    public var isConnected: Bool {
-        displayManager.externalScreen != nil
-    }
-
-    /// Content scaling mode. Default is `.aspectFit`.
-    public var contentMode: ExternalVideoContentMode = .aspectFit {
-        didSet { renderer?.contentMode = contentMode }
-    }
-
-    // MARK: - Private state
-
-    private let displayManager = ExternalDisplayManager()
-    private var renderer: MetalRenderer?
-
-    // MARK: - Init
+    @MainActor private lazy var displayManager = ExternalDisplayManager(output: self)
 
     private init() {}
 
-    // MARK: - Public API
+    /// True while a dedicated external window is attached (false after stop).
+    public var isConnected: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return connected
+    }
 
-    /// Begin observing external display connections and start rendering.
+    public var contentMode: ExternalVideoContentMode {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return mode
+        }
+        set {
+            lock.lock()
+            mode = newValue
+            lock.unlock()
+        }
+    }
+
+    /// Requests output. UIKit work is immediate on main, queued otherwise.
     public func start() {
-        displayManager.onConnect = { [weak self] screen in
-            self?.setupRenderer()
+        lock.lock()
+        if !requested {
+            requested = true
+            generation += 1
         }
-        displayManager.onDisconnect = { [weak self] in
-            self?.tearDownRenderer()
-        }
-        displayManager.start()
-
-        // If a screen is already connected, set up renderer immediately
-        if displayManager.externalWindow != nil {
-            setupRenderer()
-        }
+        lock.unlock()
+        reconcileOnMain()
     }
 
-    /// Submit a CIImage frame for output on the external display.
-    /// Non-blocking. Drops the previous pending frame if not yet rendered.
+    /// Keeps only the latest frame; never waits for the main thread or GPU.
     public func render(_ image: CIImage) {
-        renderer?.enqueue(image)
+        lock.lock()
+        if requested { pendingImage = image }
+        lock.unlock()
     }
 
-    /// Stop rendering and release all resources.
+    /// Drops pending frames immediately and releases the external UI on main.
     public func stop() {
-        tearDownRenderer()
-        displayManager.stop()
+        lock.lock()
+        if requested {
+            requested = false
+            generation += 1
+        }
+        pendingImage = nil
+        lock.unlock()
+        reconcileOnMain()
     }
 
-    // MARK: - Internal helpers
-
-    private func setupRenderer() {
-        guard let window = displayManager.externalWindow else { return }
-        let r = MetalRenderer(window: window, contentMode: contentMode)
-        renderer = r
-        r?.start()
+    @MainActor
+    public func connect(to windowScene: UIWindowScene) {
+        guard windowScene.session.role == .windowExternalDisplayNonInteractive else { return }
+        displayManager.connect(to: windowScene)
     }
 
-    private func tearDownRenderer() {
-        renderer?.stop()
-        renderer = nil
+    @MainActor
+    public func disconnect(from windowScene: UIWindowScene? = nil) {
+        displayManager.disconnect(from: windowScene)
+    }
+
+    /// Also available to hosts that forward callbacks from their own delegate.
+    @MainActor
+    public func updateLayout(for windowScene: UIWindowScene) {
+        displayManager.updateLayout(for: windowScene)
+    }
+
+    private func reconcileOnMain() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { displayManager.reconcile() }
+        } else {
+            DispatchQueue.main.async { self.displayManager.reconcile() }
+        }
+    }
+
+    internal func state() -> (requested: Bool, generation: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (requested, generation)
+    }
+
+    internal func takeFrame(generation expectedGeneration: Int? = nil) -> (CIImage?, ExternalVideoContentMode) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let expectedGeneration, (!requested || generation != expectedGeneration) {
+            return (nil, mode)
+        }
+        let image = pendingImage
+        pendingImage = nil
+        return (image, mode)
+    }
+
+    internal func isRequested(generation expectedGeneration: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return requested && generation == expectedGeneration
+    }
+
+    internal func setConnected(_ value: Bool) {
+        lock.lock()
+        connected = value
+        if !value { pendingImage = nil }
+        lock.unlock()
     }
 }

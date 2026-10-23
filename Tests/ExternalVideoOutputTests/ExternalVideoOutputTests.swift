@@ -1,39 +1,77 @@
-import XCTest
+import CoreImage
+import Dispatch
+import Testing
 @testable import ExternalVideoOutput
 
-final class ExternalVideoOutputTests: XCTestCase {
-
-    func testSharedInstanceIsSingleton() {
-        XCTAssertTrue(ExternalVideoOutput.shared === ExternalVideoOutput.shared)
-    }
-
-    func testIsConnectedDefaultsFalse() {
-        // Without an external screen in a test environment, isConnected should be false.
-        XCTAssertFalse(ExternalVideoOutput.shared.isConnected)
-    }
-
-    func testDefaultContentMode() {
+@Suite(.serialized)
+struct ExternalVideoOutputTests {
+    @Test @MainActor
+    func repeatedStartStopAndPendingFrameLifetime() {
         let output = ExternalVideoOutput.shared
-        // Default content mode should be .aspectFit
-        XCTAssertEqual(output.contentMode, ExternalVideoContentMode.aspectFit)
+        output.stop()
+        output.start()
+        let generation = output.state().generation
+        output.start()
+        #expect(output.state().generation == generation)
+
+        let first = CIImage(color: .red)
+        let latest = CIImage(color: .blue)
+        output.render(first)
+        output.render(latest)
+        #expect(output.takeFrame().0 === latest)
+        #expect(output.takeFrame().0 == nil)
+
+        output.render(first)
+        output.stop()
+        let stoppedGeneration = output.state().generation
+        output.stop()
+        #expect(output.state().generation == stoppedGeneration)
+        #expect(output.takeFrame().0 == nil)
+        #expect(!output.isConnected)
+        output.render(latest)
+        #expect(output.takeFrame().0 == nil)
+
+        output.start()
+        output.render(latest)
+        #expect(output.takeFrame().0 === latest)
+        output.stop()
     }
 
-    func testContentModeChange() {
+    @Test @MainActor
+    func obsoleteWorkerCannotConsumeRestartedSession() {
         let output = ExternalVideoOutput.shared
-        output.contentMode = .aspectFill
-        XCTAssertEqual(output.contentMode, .aspectFill)
-        // Reset
+        output.stop()
+        output.start()
+        let oldGeneration = output.state().generation
+        output.stop()
+        #expect(!output.isRequested(generation: oldGeneration))
+        output.start()
+        defer { output.stop() }
+        let newGeneration = output.state().generation
+        let image = CIImage(color: .green)
+        output.render(image)
+
+        #expect(output.takeFrame(generation: oldGeneration).0 == nil)
+        #expect(!output.isRequested(generation: oldGeneration))
+        #expect(output.isRequested(generation: newGeneration))
+        #expect(output.takeFrame(generation: newGeneration).0 === image)
+    }
+
+    @Test @MainActor
+    func concurrentFrameSubmissionAndLifecycle() {
+        let output = ExternalVideoOutput.shared
+        output.stop()
+        // Exercise callers racing on capture queues without accessing UIKit.
+        DispatchQueue.concurrentPerform(iterations: 200) { index in
+            if index.isMultiple(of: 11) { output.stop() }
+            output.start()
+            output.contentMode = index.isMultiple(of: 2) ? .aspectFit : .aspectFill
+            output.render(CIImage(color: .black))
+            _ = output.isConnected
+        }
+        output.stop()
+        #expect(!output.state().requested)
+        #expect(output.takeFrame().0 == nil)
         output.contentMode = .aspectFit
-    }
-
-    func testRenderDoesNotCrashWhenNotConnected() {
-        // Rendering without an external display connected should be a no-op.
-        let image = CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 100, height: 100))
-        XCTAssertNoThrow(ExternalVideoOutput.shared.render(image))
-    }
-
-    func testStartAndStopDoNotCrash() {
-        XCTAssertNoThrow(ExternalVideoOutput.shared.start())
-        XCTAssertNoThrow(ExternalVideoOutput.shared.stop())
     }
 }

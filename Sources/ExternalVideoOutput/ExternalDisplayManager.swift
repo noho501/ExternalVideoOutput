@@ -1,78 +1,104 @@
 import UIKit
 
-/// Observes UIScreen connect/disconnect notifications and maintains
-/// a dedicated UIWindow on the external screen.
+@MainActor
 final class ExternalDisplayManager {
-
-    // MARK: - Callbacks
-
-    var onConnect: ((UIScreen) -> Void)?
-    var onDisconnect: (() -> Void)?
-
-    // MARK: - State
-
+    private unowned let output: ExternalVideoOutput
+    private weak var scene: UIWindowScene?
     private(set) var externalWindow: UIWindow?
-    private(set) var externalScreen: UIScreen?
+    private var renderer: MetalRenderer?
+    private var appliedGeneration = -1
 
-    private var observers: [NSObjectProtocol] = []
-
-    // MARK: - Lifecycle
-
-    func start() {
-        // Observe future connections/disconnections
-        let connectObserver = NotificationCenter.default.addObserver(
-            forName: UIScreen.didConnectNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            guard let screen = notification.object as? UIScreen else { return }
-            self?.handleConnect(screen)
-        }
-
-        let disconnectObserver = NotificationCenter.default.addObserver(
-            forName: UIScreen.didDisconnectNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.handleDisconnect()
-        }
-
-        observers = [connectObserver, disconnectObserver]
-
-        // Handle already-connected external screens
-        if let screen = UIScreen.screens.first(where: { $0 != UIScreen.main }) {
-            handleConnect(screen)
-        }
+    init(output: ExternalVideoOutput) {
+        self.output = output
     }
 
-    func stop() {
-        for observer in observers {
-            NotificationCenter.default.removeObserver(observer)
+    func connect(to scene: UIWindowScene) {
+        guard scene.session.role == .windowExternalDisplayNonInteractive else { return }
+        if self.scene !== scene {
+            tearDown()
+            self.scene = scene
         }
-        observers.removeAll()
-        tearDownWindow()
+        reconcile()
     }
 
-    // MARK: - Helpers
-
-    private func handleConnect(_ screen: UIScreen) {
-        externalScreen = screen
-        let window = UIWindow(frame: screen.bounds)
-        window.screen = screen
-        window.backgroundColor = .black
-        window.isHidden = false
-        externalWindow = window
-        onConnect?(screen)
+    func disconnect(from scene: UIWindowScene?) {
+        if let scene, self.scene !== scene { return }
+        tearDown()
+        self.scene = nil
     }
 
-    private func handleDisconnect() {
-        tearDownWindow()
-        onDisconnect?()
+    func reconcile() {
+        let state = output.state()
+        if appliedGeneration != state.generation {
+            tearDown()
+            appliedGeneration = state.generation
+        }
+        guard state.requested else { return }
+
+        // Reattach after stop/start even if UIKit never disconnected the scene.
+        if scene == nil {
+            scene = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .first { $0.session.role == .windowExternalDisplayNonInteractive }
+        }
+        guard let scene else { return }
+        if externalWindow == nil {
+            let controller = ExternalOutputViewController()
+            controller.onLayout = { [weak self] in self?.layoutRenderer() }
+            let window = UIWindow(windowScene: scene)
+            window.backgroundColor = .black
+            window.rootViewController = controller
+            externalWindow = window
+            // Noninteractive output must not steal key status from the main UI.
+            window.isHidden = false
+            window.layoutIfNeeded()
+            output.setConnected(true)
+        }
+        layoutRenderer()
     }
 
-    private func tearDownWindow() {
+    func updateLayout(for scene: UIWindowScene) {
+        guard self.scene === scene else { return }
+        externalWindow?.setNeedsLayout()
+        externalWindow?.layoutIfNeeded()
+        layoutRenderer()
+    }
+
+    private func layoutRenderer() {
+        guard output.state().requested,
+              let window = externalWindow,
+              let view = window.rootViewController?.view,
+              view.bounds.width > 0, view.bounds.height > 0 else { return }
+        if renderer == nil {
+            renderer = MetalRenderer(view: view, output: output)
+            renderer?.start()
+        }
+        renderer?.updateLayout(for: view)
+    }
+
+    private func tearDown() {
+        renderer?.stop()
+        renderer = nil
+        (externalWindow?.rootViewController as? ExternalOutputViewController)?.onLayout = nil
         externalWindow?.isHidden = true
+        externalWindow?.rootViewController = nil
         externalWindow = nil
-        externalScreen = nil
+        output.setConnected(false)
+    }
+}
+
+@MainActor
+private final class ExternalOutputViewController: UIViewController {
+    var onLayout: (() -> Void)?
+
+    override func loadView() {
+        view = UIView()
+        view.backgroundColor = .black
+        view.isUserInteractionEnabled = false
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        onLayout?()
     }
 }
