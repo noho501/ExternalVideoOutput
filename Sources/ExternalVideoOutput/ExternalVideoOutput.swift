@@ -14,7 +14,7 @@ public final class ExternalVideoOutput: @unchecked Sendable {
     private var pendingImages: [CIImage?] = [nil, nil, nil]
     private var trackAssignments: [String: Int] = [:]
     private var mode: ExternalVideoContentMode = .aspectFit
-    private var layout: ExternalVideoLayout = .horizontal
+    private var layoutMode: ExternalVideoLayout = .horizontal
     private var connected = false
 
     @MainActor private lazy var displayManager = ExternalDisplayManager(output: self)
@@ -47,11 +47,11 @@ public final class ExternalVideoOutput: @unchecked Sendable {
         get {
             lock.lock()
             defer { lock.unlock() }
-            return layout
+            return layoutMode
         }
         set {
             lock.lock()
-            layout = newValue
+            layoutMode = newValue
             lock.unlock()
         }
     }
@@ -203,11 +203,11 @@ public final class ExternalVideoOutput: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard requested, self.generation == expectedGeneration else {
-            return ([nil, nil, nil], mode, layout)
+            return ([nil, nil, nil], mode, layoutMode)
         }
         let images = pendingImages
         pendingImages = [nil, nil, nil]
-        return (images, mode, layout)
+        return (images, mode, layoutMode)
     }
 
     internal func isRequested(generation expectedGeneration: Int) -> Bool {
