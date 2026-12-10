@@ -101,6 +101,16 @@ ExternalVideoOutput.shared.layout = .horizontal // or .vertical
 ExternalVideoOutput.shared.render(ciImage)          // track 0
 ExternalVideoOutput.shared.render(ciImage1, track: 1)
 ExternalVideoOutput.shared.render(ciImage2, track: 2)
+
+// String tracks are also supported:
+ExternalVideoOutput.shared.render(ciImage, track: "camera")
+ExternalVideoOutput.shared.render(sampleBuffer, track: "screen")
+// Supported explicit names: "0"/"track0", "1"/"track1", "2"/"track2"
+
+// CMSampleBuffer can be submitted directly:
+ExternalVideoOutput.shared.render(sampleBuffer)              // track 0
+ExternalVideoOutput.shared.render(sampleBuffer, track: 1)
+ExternalVideoOutput.shared.render(sampleBuffer, track: "screen")
 // When leaving the camera:
 ExternalVideoOutput.shared.stop()
 ```

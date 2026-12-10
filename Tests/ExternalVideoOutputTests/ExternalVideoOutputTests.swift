@@ -29,6 +29,8 @@ struct ExternalVideoOutputTests {
         #expect(output.takeFrame().0 == nil)
         #expect(!output.isConnected)
         output.render(latest)
+        output.render(latest, track: 1)
+        output.render(latest, track: "camera")
         #expect(output.takeFrame().0 == nil)
 
         output.start()
@@ -81,6 +83,29 @@ struct ExternalVideoOutputTests {
         #expect(result.1 == .aspectFit)
         #expect(result.2 == .vertical)
         #expect(output.takeFrames(generation: generation).0.allSatisfy { $0 == nil })
+    }
+
+    @Test @MainActor
+    func namedTrackSubmission() {
+        let output = ExternalVideoOutput.shared
+        output.stop()
+        output.start()
+        defer { output.stop() }
+
+        let camera = CIImage(color: .red)
+        let screen = CIImage(color: .green)
+        output.render(camera, track: "camera")
+        output.render(screen, track: "screen")
+        output.render(CIImage(color: .blue), track: "track2")
+
+        let generation = output.state().generation
+        let result = output.takeFrames(generation: generation)
+        #expect(result.0[0] === camera)
+        #expect(result.0[1] === screen)
+        #expect(result.0[2] != nil)
+
+        output.render(camera, track: "camera")
+        #expect(output.takeFrames(generation: generation).0[0] === camera)
     }
 
     @Test @MainActor
