@@ -131,21 +131,21 @@ private final class MetalRenderWorker: @unchecked Sendable {
         return (stopped, requestedSize)
     }
 
-    private func takeFrameUnlessStopped() -> (CIImage?, ExternalVideoContentMode) {
+    private func takeFramesUnlessStopped() -> ([CIImage?], ExternalVideoContentMode, ExternalVideoLayout) {
         // Serialize cancellation with consumption, including HDMI reconnects
         // that do not change the output's start/stop generation.
         lock.lock()
         defer { lock.unlock() }
-        guard !stopped else { return (nil, .aspectFit) }
-        return output.takeFrame(generation: generation)
+        guard !stopped else { return ([nil, nil, nil], .aspectFit, .horizontal) }
+        return output.takeFrames(generation: generation)
     }
 
     private func drawLatestFrame() {
         dispatchPrecondition(condition: .onQueue(queue))
         let state = snapshot()
         guard !state.stopped, state.size.width > 0, state.size.height > 0 else { return }
-        let (image, mode) = takeFrameUnlessStopped()
-        guard let image else { return }
+        let (images, mode, layout) = takeFramesUnlessStopped()
+        guard images.contains(where: { $0 != nil }) else { return }
 
         if resources == nil {
             guard let device = MTLCreateSystemDefaultDevice(),
@@ -170,22 +170,7 @@ private final class MetalRenderWorker: @unchecked Sendable {
         // A resize can race presentation; use the actual acquired texture size.
         let drawableSize = CGSize(width: drawable.texture.width, height: drawable.texture.height)
         let drawableRect = CGRect(origin: .zero, size: drawableSize)
-        let renderImage: CIImage
-        if image.extent.width > 0, image.extent.height > 0 {
-            let destRect = destinationRect(for: image.extent, in: drawableSize, contentMode: mode)
-            let scaleX = destRect.width / image.extent.width
-            let scaleY = destRect.height / image.extent.height
-            renderImage = image.transformed(by: CGAffineTransform(
-                a: scaleX,
-                b: 0,
-                c: 0,
-                d: scaleY,
-                tx: destRect.minX - image.extent.minX * scaleX,
-                ty: destRect.minY - image.extent.minY * scaleY
-            ))
-        } else {
-            renderImage = image
-        }
+        let trackRects = destinationRects(for: drawableSize, layout: layout)
 
         guard let commandBuffer = resources.commandQueue.makeCommandBuffer() else { return }
 
@@ -204,13 +189,35 @@ private final class MetalRenderWorker: @unchecked Sendable {
         }
         clearEncoder.endEncoding()
 
-        resources.ciContext.render(
-            renderImage,
-            to: drawable.texture,
-            commandBuffer: commandBuffer,
-            bounds: drawableRect,
-            colorSpace: CGColorSpaceCreateDeviceRGB()
-        )
+        for (index, image) in images.enumerated() {
+            guard let image,
+                  image.extent.width > 0,
+                  image.extent.height > 0 else { continue }
+
+            let destRect = destinationRect(
+                for: image.extent,
+                in: trackRects[index],
+                contentMode: mode
+            )
+            let scaleX = destRect.width / image.extent.width
+            let scaleY = destRect.height / image.extent.height
+            let renderImage = image.transformed(by: CGAffineTransform(
+                a: scaleX,
+                b: 0,
+                c: 0,
+                d: scaleY,
+                tx: destRect.minX - image.extent.minX * scaleX,
+                ty: destRect.minY - image.extent.minY * scaleY
+            ))
+
+            resources.ciContext.render(
+                renderImage,
+                to: drawable.texture,
+                commandBuffer: commandBuffer,
+                bounds: drawableRect,
+                colorSpace: CGColorSpaceCreateDeviceRGB()
+            )
+        }
 
         commandBuffer.present(drawable)
         commandBuffer.commit()
@@ -218,12 +225,32 @@ private final class MetalRenderWorker: @unchecked Sendable {
 
     // MARK: - Layout helpers
 
-    private func destinationRect(for imageExtent: CGRect, in drawableSize: CGSize, contentMode: ExternalVideoContentMode) -> CGRect {
-        let drawableRect = CGRect(origin: .zero, size: drawableSize)
-        guard imageExtent.width > 0, imageExtent.height > 0 else { return drawableRect }
+    private func destinationRects(for drawableSize: CGSize, layout: ExternalVideoLayout) -> [CGRect] {
+        switch layout {
+        case .horizontal:
+            let topHeight = drawableSize.height / 2
+            let bottomHeight = drawableSize.height - topHeight
+            let bottomWidth = drawableSize.width / 2
+            return [
+                CGRect(x: 0, y: topHeight, width: drawableSize.width, height: topHeight),
+                CGRect(x: 0, y: 0, width: bottomWidth, height: bottomHeight),
+                CGRect(x: bottomWidth, y: 0, width: drawableSize.width - bottomWidth, height: bottomHeight)
+            ]
+        case .vertical:
+            let rowHeight = drawableSize.height / 3
+            return [
+                CGRect(x: 0, y: rowHeight * 2, width: drawableSize.width, height: drawableSize.height - rowHeight * 2),
+                CGRect(x: 0, y: rowHeight, width: drawableSize.width, height: rowHeight),
+                CGRect(x: 0, y: 0, width: drawableSize.width, height: rowHeight)
+            ]
+        }
+    }
 
-        let scaleX = drawableSize.width / imageExtent.width
-        let scaleY = drawableSize.height / imageExtent.height
+    private func destinationRect(for imageExtent: CGRect, in trackRect: CGRect, contentMode: ExternalVideoContentMode) -> CGRect {
+        guard imageExtent.width > 0, imageExtent.height > 0 else { return trackRect }
+
+        let scaleX = trackRect.width / imageExtent.width
+        let scaleY = trackRect.height / imageExtent.height
 
         let scale: CGFloat
         switch contentMode {
@@ -235,8 +262,8 @@ private final class MetalRenderWorker: @unchecked Sendable {
 
         let scaledWidth = imageExtent.width * scale
         let scaledHeight = imageExtent.height * scale
-        let x = (drawableSize.width - scaledWidth) / 2
-        let y = (drawableSize.height - scaledHeight) / 2
+        let x = trackRect.minX + (trackRect.width - scaledWidth) / 2
+        let y = trackRect.minY + (trackRect.height - scaledHeight) / 2
         return CGRect(x: x, y: y, width: scaledWidth, height: scaledHeight)
     }
 

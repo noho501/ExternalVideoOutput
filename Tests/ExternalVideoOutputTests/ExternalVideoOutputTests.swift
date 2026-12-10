@@ -58,6 +58,32 @@ struct ExternalVideoOutputTests {
     }
 
     @Test @MainActor
+    func threeTrackSubmissionAndLayout() {
+        let output = ExternalVideoOutput.shared
+        output.stop()
+        output.start()
+        defer { output.stop() }
+
+        let track0 = CIImage(color: .red)
+        let track1 = CIImage(color: .green)
+        let track2 = CIImage(color: .blue)
+        output.layout = .vertical
+        output.render(track0)
+        output.render(track1, track: 1)
+        output.render(track2, track: 2)
+        output.render(CIImage(color: .white), track: 3)
+
+        let generation = output.state().generation
+        let result = output.takeFrames(generation: generation)
+        #expect(result.0[0] === track0)
+        #expect(result.0[1] === track1)
+        #expect(result.0[2] === track2)
+        #expect(result.1 == .aspectFit)
+        #expect(result.2 == .vertical)
+        #expect(output.takeFrames(generation: generation).0.allSatisfy { $0 == nil })
+    }
+
+    @Test @MainActor
     func concurrentFrameSubmissionAndLifecycle() {
         let output = ExternalVideoOutput.shared
         output.stop()

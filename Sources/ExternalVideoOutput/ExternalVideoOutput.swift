@@ -10,8 +10,9 @@ public final class ExternalVideoOutput: @unchecked Sendable {
     private let lock = NSLock()
     private var requested = false
     private var generation = 0
-    private var pendingImage: CIImage?
+    private var pendingImages: [CIImage?] = [nil, nil, nil]
     private var mode: ExternalVideoContentMode = .aspectFit
+    private var layout: ExternalVideoLayout = .horizontal
     private var connected = false
 
     @MainActor private lazy var displayManager = ExternalDisplayManager(output: self)
@@ -38,6 +39,21 @@ public final class ExternalVideoOutput: @unchecked Sendable {
         }
     }
 
+    /// Arranges active tracks as a full-width top row plus two bottom tracks,
+    /// or as three full-width rows.
+    public var layout: ExternalVideoLayout {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return layout
+        }
+        set {
+            lock.lock()
+            layout = newValue
+            lock.unlock()
+        }
+    }
+
     /// Requests output. UIKit work is immediate on main, queued otherwise.
     public func start() {
         lock.lock()
@@ -49,10 +65,16 @@ public final class ExternalVideoOutput: @unchecked Sendable {
         reconcileOnMain()
     }
 
-    /// Keeps only the latest frame; never waits for the main thread or GPU.
+    /// Keeps only the latest frame for track 0; never waits for the main thread or GPU.
     public func render(_ image: CIImage) {
+        render(image, track: 0)
+    }
+
+    /// Keeps the latest frame for a track. Tracks 0, 1 and 2 are supported.
+    public func render(_ image: CIImage, track: Int) {
+        guard (0...2).contains(track) else { return }
         lock.lock()
-        if requested { pendingImage = image }
+        if requested { pendingImages[track] = image }
         lock.unlock()
     }
 
@@ -63,7 +85,7 @@ public final class ExternalVideoOutput: @unchecked Sendable {
             requested = false
             generation += 1
         }
-        pendingImage = nil
+        pendingImages = [nil, nil, nil]
         lock.unlock()
         reconcileOnMain()
     }
@@ -105,9 +127,20 @@ public final class ExternalVideoOutput: @unchecked Sendable {
         if let expectedGeneration, (!requested || generation != expectedGeneration) {
             return (nil, mode)
         }
-        let image = pendingImage
-        pendingImage = nil
+        let image = pendingImages[0]
+        pendingImages[0] = nil
         return (image, mode)
+    }
+
+    internal func takeFrames(generation expectedGeneration: Int) -> ([CIImage?], ExternalVideoContentMode, ExternalVideoLayout) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard requested, self.generation == expectedGeneration else {
+            return ([nil, nil, nil], mode, layout)
+        }
+        let images = pendingImages
+        pendingImages = [nil, nil, nil]
+        return (images, mode, layout)
     }
 
     internal func isRequested(generation expectedGeneration: Int) -> Bool {
@@ -119,7 +152,7 @@ public final class ExternalVideoOutput: @unchecked Sendable {
     internal func setConnected(_ value: Bool) {
         lock.lock()
         connected = value
-        if !value { pendingImage = nil }
+        if !value { pendingImages = [nil, nil, nil] }
         lock.unlock()
     }
 }

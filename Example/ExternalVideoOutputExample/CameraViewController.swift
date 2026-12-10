@@ -178,7 +178,7 @@ extension CameraViewController: AVCaptureVideoDataOutputSampleBufferDelegate {
     ) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        ExternalVideoOutput.shared.render(ciImage)
+        ExternalVideoOutput.shared.render(ciImage, track: 0)
 
         frameCount += 1
     }

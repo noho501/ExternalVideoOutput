@@ -96,13 +96,18 @@ Apple reference: [Presenting content on a connected display](https://developer.a
 ```swift
 ExternalVideoOutput.shared.start()
 ExternalVideoOutput.shared.contentMode = .aspectFit // or .aspectFill
+ExternalVideoOutput.shared.layout = .horizontal // or .vertical
 // Capture queue, any thread:
-ExternalVideoOutput.shared.render(ciImage)
+ExternalVideoOutput.shared.render(ciImage)          // track 0
+ExternalVideoOutput.shared.render(ciImage1, track: 1)
+ExternalVideoOutput.shared.render(ciImage2, track: 2)
 // When leaving the camera:
 ExternalVideoOutput.shared.stop()
 ```
 
-start()/stop() are idempotent and remain synchronous methods callable from existing code. On the main thread they apply UIKit changes immediately; calls from other threads enqueue those changes on main. stop() immediately clears the pending image. Concurrent lifecycle requests are reconciled to the newest requested state. render(_:) keeps at most one pending image under a short lock, never waits for the main thread/GPU, and discards submissions while stopped. contentMode and isConnected are also synchronized.
+start()/stop() are idempotent and remain synchronous methods callable from existing code. On the main thread they apply UIKit changes immediately; calls from other threads enqueue those changes on main. stop() immediately clears the pending image. Concurrent lifecycle requests are reconciled to the newest requested state. `render(_:)` keeps at most one pending image for track 0 under a short lock, while `render(_:track:)` adds independent track 1 and track 2 slots. Track values outside 0...2 are ignored. Never waits for the main thread/GPU, and discards submissions while stopped. `contentMode`, `layout`, and `isConnected` are also synchronized.
+
+Layout `.horizontal` draws track 0 across the top and tracks 1 and 2 across the bottom. Layout `.vertical` draws all three tracks in stacked rows. Each track uses the configured `.aspectFit` or `.aspectFill` mode independently.
 
 isConnected means the library has attached a dedicated external window; it becomes false after stop(), and is not a physical cable detector. A scene arriving before start() is remembered. start() can rediscover an already-connected noninteractive scene after stop() without a new HDMI connection event.
 
